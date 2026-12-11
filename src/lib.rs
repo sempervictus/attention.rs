@@ -804,13 +804,19 @@ impl PagedAttention {
     ) -> Result<Tensor> {
         // head_dim > 256: FlashAttn/FlashInfer don't support it.
         // TurboQuant: only native flash path supports turbo KV cache.
-        // Both cases force use of native flash path below.
+        // The speculative-decoding verification (is_mtp_verify): the verify queries begin at the
+        // sequence length, not the 0, so the flashinfer paged-prefill causal mask (which assumes
+        // the queries begin at the 0) is misaligned by the sequence length and produces wrong
+        // attention (the garbled verify). The native flash paged attention handles the offset
+        // correctly (the context_lens + the cu_seqlens), so the verify is forced onto it.
+        // Both cases force use of the native flash path below.
 
         #[cfg(feature = "flash")]
-        let force_native_flash =
-            self.head_dim > 256 || input_metadata.flashinfer_metadata.is_none();
+        let force_native_flash = self.head_dim > 256
+            || input_metadata.flashinfer_metadata.is_none()
+            || input_metadata.is_mtp_verify;
         #[cfg(not(feature = "flash"))]
-        let force_native_flash = false;
+        let force_native_flash = input_metadata.is_mtp_verify;
 
         #[cfg(feature = "flashattn")]
         let skip_flashattn = {
